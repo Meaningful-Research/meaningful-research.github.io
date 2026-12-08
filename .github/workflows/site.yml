@@ -1,0 +1,100 @@
+name: Update schedule
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "Session date (YYYY-MM-DD). For an existing date, re-enter every detail you want to keep."
+        required: true
+        type: string
+      title:
+        description: Session title
+        required: true
+        type: string
+      participants:
+        description: Speakers and chair
+        type: string
+      start:
+        description: Start time in Waterloo (HH:MM)
+        type: string
+      end:
+        description: End time in Waterloo (HH:MM)
+        type: string
+      room:
+        description: Room
+        type: string
+      description:
+        description: Session description
+        type: string
+
+permissions: {}
+
+jobs:
+  schedule:
+    name: Save session
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check selected branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Select main in the Run workflow form."
+          exit 1
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - name: Update schedule
+        env:
+          SESSION_INPUTS: ${{ toJSON(inputs) }}
+        run: node scripts/update-session.mjs
+      - name: Save the schedule on main
+        run: |
+          git add -- sessions.js
+          if git diff --cached --quiet; then
+            echo "The schedule already matches this submission."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Update session schedule"
+          if ! git push origin HEAD:refs/heads/main; then
+            echo "::error::The session could not be saved. Check the push error above. If main changed concurrently, review the current schedule and rerun the form."
+            exit 1
+          fi
+
+  publish:
+    name: Publish website
+    needs: schedule
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || needs.schedule.result == 'success') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: github-pages
+      queue: max
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # A queued deployment must publish the latest source, including form commits.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Assemble public website
+        run: |
+          mkdir _site
+          cp -R index.html styles.css site.js sessions.js assets .nojekyll _site/
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+          include-hidden-files: true
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
